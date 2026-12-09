@@ -167,6 +167,14 @@ def test_missing_folder_returns_2(tmp_path):
     assert code == 2
 
 
+@pytest.mark.parametrize('option', ['-p', '-n', '-o'])
+def test_empty_path_option_is_rejected(option):
+    # Path('') would mean the current folder: with -m -o "" photos would land next to the script
+    with pytest.raises(SystemExit) as error:
+        main.parse_args([option, ''])
+    assert error.value.code == 2
+
+
 def test_move_and_copy_together_is_rejected():
     with pytest.raises(SystemExit):
         main.parse_args(['-m', '-c'])

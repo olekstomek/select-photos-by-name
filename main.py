@@ -29,6 +29,13 @@ class MatchResult(NamedTuple):
     ambiguous: dict[str, list[str]]
 
 
+def path_arg(value: str) -> Path:
+    """Path('') silently means '.', so an empty -o "" would put (or with -m move) photos into the current folder."""
+    if not value.strip():
+        raise argparse.ArgumentTypeError('must not be empty')
+    return Path(value)
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description='Copy or move photos whose names match entries from a text file.')
@@ -37,12 +44,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     mode.add_argument('-c', '--copy', action='store_true', help='copy files (default)')
     parser.add_argument('-e', '--extended', '--extensions', dest='extensions', nargs='+', metavar='EXT',
                         help='file extensions to search for, e.g. jpg .png (default: common image formats)')
-    parser.add_argument('-p', '--path', type=Path, default=Path('.'),
+    parser.add_argument('-p', '--path', type=path_arg, default=Path('.'),
                         help='folder with photos (default: current folder)')
-    parser.add_argument('-n', '--names', type=Path,
+    parser.add_argument('-n', '--names', type=path_arg,
                         help=f'text file with names, one per line (default: {NAMES_FILE} in the '
                              'current folder, then next to the script)')
-    parser.add_argument('-o', '--output', type=Path,
+    parser.add_argument('-o', '--output', type=path_arg,
                         help='destination folder (default: selected_photos-<timestamp> in the current folder)')
     parser.add_argument('-x', '--exact', action='store_true',
                         help='match the whole file name without extension instead of a part of it')
