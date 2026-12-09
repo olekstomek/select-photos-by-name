@@ -1,4 +1,6 @@
 import os
+import shutil
+import unicodedata
 
 import pytest
 
@@ -66,20 +68,44 @@ def test_list_files_uses_given_folder_keeps_original_case_and_skips_dirs(photos)
 # --- find_matches -------------------------------------------------------
 
 def test_file_matching_several_names_is_returned_once():
-    matched, missing = main.find_matches(['IMG_1.JPG', 'IMG_12.jpg'], ['img_1', 'img_12'])
+    matched, missing, _ = main.find_matches(['IMG_1.JPG', 'IMG_12.jpg'], ['img_1', 'img_12'])
     assert matched == ['IMG_1.JPG', 'IMG_12.jpg']
     assert missing == []
 
 
 def test_exact_mode_matches_whole_stem_only():
-    matched, missing = main.find_matches(['DSC_001.jpg', 'DSC_0010.jpg'], ['dsc_001', 'dsc_999'], exact=True)
+    matched, missing, _ = main.find_matches(['DSC_001.jpg', 'DSC_0010.jpg'], ['dsc_001', 'dsc_999'], exact=True)
     assert matched == ['DSC_001.jpg']
     assert missing == ['dsc_999']
 
 
 def test_partial_mode_is_case_insensitive():
-    matched, _ = main.find_matches(['Wesele_IMG_7.jpg'], ['img_7'])
+    matched, _, _ = main.find_matches(['Wesele_IMG_7.jpg'], ['img_7'])
     assert matched == ['Wesele_IMG_7.jpg']
+
+
+def test_exact_mode_accepts_name_with_extension():
+    matched, missing, _ = main.find_matches(['IMG_1.JPG', 'IMG_12.jpg'], ['img_1.jpg'], exact=True)
+    assert matched == ['IMG_1.JPG']
+    assert missing == []
+
+
+def test_name_matching_several_files_is_reported_as_ambiguous():
+    _, _, ambiguous = main.find_matches(['IMG_1.JPG', 'IMG_12.jpg', 'IMG_2.jpg'], ['img_1', 'img_2'])
+    assert ambiguous == {'img_1': ['IMG_1.JPG', 'IMG_12.jpg']}
+
+
+def test_decomposed_unicode_file_name_matches_composed_name():
+    nfd_name = unicodedata.normalize('NFD', 'Ślub_ż.jpg')  # how macOS may return it
+    matched, _, _ = main.find_matches([nfd_name], [main.normalize('ślub_ż')])
+    assert matched == [nfd_name]
+
+
+def test_load_names_falls_back_to_system_encoding(tmp_path, monkeypatch):
+    path = tmp_path / 'cp1250.txt'
+    path.write_bytes('Ślub\n'.encode('cp1250'))
+    monkeypatch.setattr(main.locale, 'getpreferredencoding', lambda do_setlocale=True: 'cp1250')
+    assert main.load_names(str(path)) == ['ślub']
 
 
 # --- main (end to end) --------------------------------------------------
@@ -140,3 +166,30 @@ def test_template_names_file_selects_nothing(tmp_path, photos):
     template = os.path.join(os.path.dirname(main.__file__), 'IWantThisPicture.txt')
     code = main.main(['-p', str(photos), '-n', template, '-o', str(tmp_path / 'out'), '--no-open'])
     assert code == 1
+
+
+def test_warns_about_name_matching_several_files(tmp_path, photos, capsys):
+    run(tmp_path, photos, '--dry-run')
+    assert 'Warning: "img_1" matches 2 files: IMG_1.JPG, IMG_12.jpg' in capsys.readouterr().out
+
+
+def test_one_failed_file_does_not_stop_the_rest(tmp_path, photos, monkeypatch):
+    real_move = shutil.move
+
+    def flaky_move(src, dst):
+        if src.endswith('IMG_1.JPG'):
+            raise PermissionError('locked')
+        return real_move(src, dst)
+
+    monkeypatch.setattr(main.shutil, 'move', flaky_move)
+    code, out = run(tmp_path, photos, '-m', names=('img_1',))
+    assert code == 3
+    assert (photos / 'IMG_1.JPG').exists()
+    assert os.listdir(out) == ['IMG_12.jpg']
+
+
+def test_output_that_is_a_file_returns_2(tmp_path, photos):
+    out = tmp_path / 'out'
+    out.write_text('not a folder')
+    code, _ = run(tmp_path, photos)
+    assert code == 2

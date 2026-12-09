@@ -1,10 +1,12 @@
 """Select photos from a folder by (parts of) their names listed in a text file."""
 
 import argparse
+import locale
 import os
 import shutil
 import subprocess
 import sys
+import unicodedata
 from datetime import datetime
 
 NAMES_FILE = 'IWantThisPicture.txt'
@@ -48,14 +50,28 @@ def default_names_file():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), NAMES_FILE)
 
 
+def normalize(text):
+    """Lower-case and NFC-normalize, so 'Zdjęcie' typed on Windows matches a decomposed (NFD) name from macOS."""
+    return unicodedata.normalize('NFC', text).lower()
+
+
+def read_lines(path):
+    """Read as UTF-8 (with or without BOM); fall back to the system encoding, e.g. cp1250 from old Notepad."""
+    try:
+        with open(path, encoding='utf-8-sig') as source:
+            return source.read().splitlines()
+    except UnicodeDecodeError:
+        with open(path, encoding=locale.getpreferredencoding(False), errors='replace') as source:
+            return source.read().splitlines()
+
+
 def load_names(path):
     """One name per line; empty lines and lines starting with '#' are ignored. Order kept, duplicates removed."""
     names = []
-    with open(path, encoding='utf-8-sig') as source:
-        for line in source:
-            name = line.strip().lower()
-            if name and not name.startswith('#') and name not in names:
-                names.append(name)
+    for line in read_lines(path):
+        name = normalize(line.strip())
+        if name and not name.startswith('#') and name not in names:
+            names.append(name)
     return names
 
 
@@ -68,21 +84,28 @@ def list_files(directory, extensions):
 
 
 def matches(file_name, name, exact):
-    stem = os.path.splitext(file_name)[0].lower()
-    return stem == name if exact else name in file_name.lower()
+    full = normalize(file_name)
+    if exact:
+        # 'img_1' and 'img_1.jpg' both match exactly IMG_1.JPG
+        return name in (full, os.path.splitext(full)[0])
+    return name in full
 
 
 def find_matches(files, names, exact=False):
-    """Return (matched files, names that matched nothing). Every file is returned at most once."""
+    """Return (matched files, names that matched nothing, {name: files} for names matching more than one file).
+
+    Every file is returned at most once."""
     matched = []
-    used_names = set()
+    hits_by_name = {name: [] for name in names}
     for file_name in files:
         hits = [name for name in names if matches(file_name, name, exact)]
         if hits:
             matched.append(file_name)
-            used_names.update(hits)
-    missing = [name for name in names if name not in used_names]
-    return matched, missing
+            for name in hits:
+                hits_by_name[name].append(file_name)
+    missing = [name for name in names if not hits_by_name[name]]
+    ambiguous = {name: found for name, found in hits_by_name.items() if len(found) > 1}
+    return matched, missing, ambiguous
 
 
 def default_output_dir():
@@ -90,10 +113,11 @@ def default_output_dir():
 
 
 def transfer(files, source_dir, target_dir, move=False, dry_run=False):
+    """Copy/move files; never overwrite. Returns (done, failed). An error on one file does not stop the others."""
     action = 'Move' if move else 'Copy'
     if not dry_run:
         os.makedirs(target_dir, exist_ok=True)
-    done = []
+    done, failed = [], []
     for file_name in files:
         src = os.path.join(source_dir, file_name)
         dst = os.path.join(target_dir, file_name)
@@ -101,13 +125,20 @@ def transfer(files, source_dir, target_dir, move=False, dry_run=False):
             print('Skip {} - already exists in {}'.format(file_name, target_dir))
             continue
         print('{}{} {} to {}'.format('[dry run] ' if dry_run else '', action, file_name, target_dir))
-        if not dry_run:
+        if dry_run:
+            done.append(file_name)
+            continue
+        try:
             if move:
                 shutil.move(src, dst)
             else:
                 shutil.copy2(src, dst)
-        done.append(file_name)
-    return done
+        except OSError as error:
+            print('ERROR {} {}: {}'.format(action.lower(), file_name, error), file=sys.stderr)
+            failed.append(file_name)
+        else:
+            done.append(file_name)
+    return done, failed
 
 
 def open_folder(path):
@@ -145,22 +176,31 @@ def main(argv=None):
     files = list_files(args.path, extensions)
     print('Files with searched extensions in {}: {}'.format(args.path, len(files)))
 
-    matched, missing = find_matches(files, names, args.exact)
+    matched, missing, ambiguous = find_matches(files, names, args.exact)
     for file_name in matched:
         print('Found ' + file_name)
     print('\nFound {} file(s); {}/{} name(s) matched.'.format(len(matched), len(names) - len(missing), len(names)))
     if missing:
         print('Names NOT found ({}): {}'.format(len(missing), ', '.join(missing)))
+        if any(' ' in name or ',' in name for name in missing):
+            print('Hint: put each name on its own line.')
+    for name, found in ambiguous.items():
+        print('Warning: "{}" matches {} files: {} (use -x for exact names)'.format(name, len(found), ', '.join(found)))
 
     if not matched:
         return 1
 
     target = args.output or default_output_dir()
-    transfer(matched, args.path, target, move=args.move, dry_run=args.dry_run)
+    if os.path.exists(target) and not os.path.isdir(target):
+        print('Destination is not a folder: {}'.format(target), file=sys.stderr)
+        return 2
+    _, failed = transfer(matched, args.path, target, move=args.move, dry_run=args.dry_run)
+    if failed:
+        print('{} file(s) failed: {}'.format(len(failed), ', '.join(failed)), file=sys.stderr)
 
     if not args.dry_run and not args.no_open:
         open_folder(target)
-    return 0
+    return 3 if failed else 0
 
 
 if __name__ == '__main__':

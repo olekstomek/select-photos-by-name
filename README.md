@@ -8,10 +8,13 @@ Requirements: Python 3.10+ (no extra packages). Works on Windows, Linux and macO
 
 ## Names file
 Put one name (or a part of it) per line into `IWantThisPicture.txt`. Empty lines and lines starting with `#` are ignored.
+Save it as UTF-8 (older Windows ANSI/cp1250 files are read too).
 The file is looked up in the current folder first, then next to the script; use `-n other.txt` to point to another file.
 
 Matching is case-insensitive and by default uses a part of the name: `img_7` finds `IMG_7.jpg` and `Wedding_IMG_7.JPG`,
-but also `IMG_70.jpg`. Use `-x` / `--exact` to compare the whole file name without the extension.
+but also `IMG_70.jpg`. The script prints a warning for every name that matches more than one file - check it
+(or use `--dry-run`) before moving with `-m`. Use `-x` / `--exact` to compare the whole file name, with or without
+the extension (`img_7` and `img_7.jpg` both find only `IMG_7.JPG`).
 
 ## How to run
 ```
@@ -54,7 +57,10 @@ Move photo2.png to selected_photos-2026-12-09_221500
 Move photo3.png to selected_photos-2026-12-09_221500
 ```
 
-Exit codes: `0` files copied/moved, `1` nothing matched, `2` wrong folder or names file.
+If one file cannot be copied/moved (e.g. it is locked), the error is printed and the other files are still processed.
+
+Exit codes: `0` files copied/moved, `1` nothing matched, `2` wrong folder, names file or destination,
+`3` some files failed.
 
 ## Tests
 ```
