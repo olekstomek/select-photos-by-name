@@ -4,7 +4,8 @@ A script that selects photos from a folder by photo names.
 The idea of the script was created when selecting wedding photos for the album. The script copies (default) or moves
 photos whose names match entries from **IWantThisPicture.txt** into a new folder.
 
-Requirements: Python 3.10+ (no extra packages). Works on Windows, Linux and macOS.
+Requirements: Python 3.11+ (no extra packages), tested on 3.11 and the latest 3.15. Works on Windows, Linux and macOS.
+On Windows, `py --version` shows which Python `py` uses; with the Python install manager, `py install 3.15` adds the latest one.
 
 ## Names file
 Put one name (or a part of it) per line into `IWantThisPicture.txt`. Empty lines and lines starting with `#` are ignored.
@@ -45,7 +46,7 @@ py .\main.py -m -p .\photos\ -e bmp png --dry-run
 py .\main.py -m -p .\photos\ -e bmp png
 Search for file formats: .bmp, .png
 Names to search for (4): photo1, photo2, photo3, photo9
-Files with searched extensions in .\photos\: 3
+Files with searched extensions in photos: 3
 Found photo1.bmp
 Found photo2.png
 Found photo3.png
