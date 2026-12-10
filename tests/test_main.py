@@ -211,3 +211,17 @@ def test_output_that_is_a_file_returns_2(tmp_path, photos):
     out.write_text('not a folder')
     code, _ = run(tmp_path, photos)
     assert code == 2
+
+
+def test_exact_mode_warning_does_not_suggest_exact_mode(tmp_path, photos, capsys):
+    (photos / 'IMG_1.png').write_bytes(b'data')
+    run(tmp_path, photos, '-x', '--dry-run')
+    out = capsys.readouterr().out
+    assert 'Warning: "img_1" matches 2 files: IMG_1.JPG, IMG_1.png (add the extension to the name)' in out
+
+
+@pytest.mark.parametrize('extensions', [['.'], [' ']])
+def test_no_valid_extensions_returns_2(tmp_path, photos, extensions):
+    code, out = run(tmp_path, photos, '-e', *extensions)
+    assert code == 2
+    assert not out.exists()

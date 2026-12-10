@@ -179,6 +179,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     extensions = normalize_extensions(args.extensions)
     names_file = args.names or default_names_file()
 
+    if not extensions:
+        print('No valid extensions given with -e', file=sys.stderr)
+        return 2
     if not args.path.is_dir():
         print(f'Folder not found: {args.path}', file=sys.stderr)
         return 2
@@ -205,8 +208,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f'Names NOT found ({len(missing)}): {", ".join(missing)}')
         if any(' ' in name or ',' in name for name in missing):
             print('Hint: put each name on its own line.')
+    hint = 'add the extension to the name' if args.exact else 'use -x for exact names'
     for name, found in ambiguous.items():
-        print(f'Warning: "{name}" matches {len(found)} files: {", ".join(found)} (use -x for exact names)')
+        print(f'Warning: "{name}" matches {len(found)} files: {", ".join(found)} ({hint})')
 
     if not matched:
         return 1
