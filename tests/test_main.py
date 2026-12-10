@@ -79,6 +79,13 @@ def test_exact_mode_matches_whole_stem_only():
     assert missing == ['dsc_999']
 
 
+def test_find_matches_result_has_named_fields():
+    result = main.find_matches(['IMG_1.JPG', 'IMG_12.jpg'], ['img_1', 'nope'])
+    assert result.matched == ['IMG_1.JPG', 'IMG_12.jpg']
+    assert result.missing == ['nope']
+    assert result.ambiguous == {'img_1': ['IMG_1.JPG', 'IMG_12.jpg']}
+
+
 def test_partial_mode_is_case_insensitive():
     matched, _, _ = main.find_matches(['Wesele_IMG_7.jpg'], ['img_7'])
     assert matched == ['Wesele_IMG_7.jpg']
@@ -104,7 +111,10 @@ def test_decomposed_unicode_file_name_matches_composed_name():
 def test_load_names_falls_back_to_system_encoding(tmp_path, monkeypatch):
     path = tmp_path / 'cp1250.txt'
     path.write_bytes('Ślub\n'.encode('cp1250'))
-    monkeypatch.setattr(main.locale, 'getpreferredencoding', lambda do_setlocale=True: 'cp1250')
+    # Windows with Python 3.15+: UTF-8 mode is on, so getpreferredencoding() says 'utf-8',
+    # while getencoding() still returns the ANSI code page.
+    monkeypatch.setattr(main.locale, 'getpreferredencoding', lambda do_setlocale=True: 'utf-8')
+    monkeypatch.setattr(main.locale, 'getencoding', lambda: 'cp1250')
     assert main.load_names(str(path)) == ['ślub']
 
 
@@ -157,6 +167,14 @@ def test_missing_folder_returns_2(tmp_path):
     assert code == 2
 
 
+@pytest.mark.parametrize('option', ['-p', '-n', '-o'])
+def test_empty_path_option_is_rejected(option):
+    # Path('') would mean the current folder: with -m -o "" photos would land next to the script
+    with pytest.raises(SystemExit) as error:
+        main.parse_args([option, ''])
+    assert error.value.code == 2
+
+
 def test_move_and_copy_together_is_rejected():
     with pytest.raises(SystemExit):
         main.parse_args(['-m', '-c'])
@@ -177,7 +195,7 @@ def test_one_failed_file_does_not_stop_the_rest(tmp_path, photos, monkeypatch):
     real_move = shutil.move
 
     def flaky_move(src, dst):
-        if src.endswith('IMG_1.JPG'):
+        if str(src).endswith('IMG_1.JPG'):
             raise PermissionError('locked')
         return real_move(src, dst)
 

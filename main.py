@@ -1,3 +1,6 @@
+# /// script
+# requires-python = ">=3.11"
+# ///
 """Select photos from a folder by (parts of) their names listed in a text file."""
 
 import argparse
@@ -7,7 +10,10 @@ import shutil
 import subprocess
 import sys
 import unicodedata
+from collections.abc import Iterable, Sequence
 from datetime import datetime
+from pathlib import Path
+from typing import NamedTuple
 
 NAMES_FILE = 'IWantThisPicture.txt'
 DEFAULT_EXTENSIONS = (
@@ -17,7 +23,20 @@ DEFAULT_EXTENSIONS = (
 )
 
 
-def parse_args(argv=None):
+class MatchResult(NamedTuple):
+    matched: list[str]
+    missing: list[str]
+    ambiguous: dict[str, list[str]]
+
+
+def path_arg(value: str) -> Path:
+    """Path('') silently means '.', so an empty -o "" would put (or with -m move) photos into the current folder."""
+    if not value.strip():
+        raise argparse.ArgumentTypeError('must not be empty')
+    return Path(value)
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description='Copy or move photos whose names match entries from a text file.')
     mode = parser.add_mutually_exclusive_group()
@@ -25,11 +44,13 @@ def parse_args(argv=None):
     mode.add_argument('-c', '--copy', action='store_true', help='copy files (default)')
     parser.add_argument('-e', '--extended', '--extensions', dest='extensions', nargs='+', metavar='EXT',
                         help='file extensions to search for, e.g. jpg .png (default: common image formats)')
-    parser.add_argument('-p', '--path', default='.', help='folder with photos (default: current folder)')
-    parser.add_argument('-n', '--names', help='text file with names, one per line (default: {} in the '
-                                              'current folder, then next to the script)'.format(NAMES_FILE))
-    parser.add_argument('-o', '--output', help='destination folder (default: selected_photos-<timestamp> '
-                                               'in the current folder)')
+    parser.add_argument('-p', '--path', type=path_arg, default=Path('.'),
+                        help='folder with photos (default: current folder)')
+    parser.add_argument('-n', '--names', type=path_arg,
+                        help=f'text file with names, one per line (default: {NAMES_FILE} in the '
+                             'current folder, then next to the script)')
+    parser.add_argument('-o', '--output', type=path_arg,
+                        help='destination folder (default: selected_photos-<timestamp> in the current folder)')
     parser.add_argument('-x', '--exact', action='store_true',
                         help='match the whole file name without extension instead of a part of it')
     parser.add_argument('-d', '--dry-run', action='store_true', help='only show what would be done')
@@ -37,53 +58,51 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
-def normalize_extensions(extensions):
+def normalize_extensions(extensions: Iterable[str] | None) -> tuple[str, ...]:
     """'JPG', '.jpg' and 'jpg' all become '.jpg'."""
     if not extensions:
         return DEFAULT_EXTENSIONS
-    return tuple('.' + ext.strip().lstrip('.').lower() for ext in extensions if ext.strip().lstrip('.'))
+    return tuple(f'.{ext}' for raw in extensions if (ext := raw.strip().lstrip('.').lower()))
 
 
-def default_names_file():
-    if os.path.isfile(NAMES_FILE):
-        return NAMES_FILE
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), NAMES_FILE)
+def default_names_file() -> Path:
+    if (local := Path(NAMES_FILE)).is_file():
+        return local
+    return Path(__file__).resolve().parent / NAMES_FILE
 
 
-def normalize(text):
+def normalize(text: str) -> str:
     """Lower-case and NFC-normalize, so 'Zdjęcie' typed on Windows matches a decomposed (NFD) name from macOS."""
     return unicodedata.normalize('NFC', text).lower()
 
 
-def read_lines(path):
-    """Read as UTF-8 (with or without BOM); fall back to the system encoding, e.g. cp1250 from old Notepad."""
+def read_lines(path: Path) -> list[str]:
+    """Read as UTF-8 (with or without BOM); fall back to the system ANSI encoding, e.g. cp1250 from old Notepad.
+
+    locale.getencoding() (not getpreferredencoding) is used on purpose: since Python 3.15 UTF-8 mode is on
+    by default and getpreferredencoding() then always says 'utf-8', which would turn 'Ślub' into '�lub'."""
+    path = Path(path)
     try:
-        with open(path, encoding='utf-8-sig') as source:
-            return source.read().splitlines()
+        return path.read_text(encoding='utf-8-sig').splitlines()
     except UnicodeDecodeError:
-        with open(path, encoding=locale.getpreferredencoding(False), errors='replace') as source:
-            return source.read().splitlines()
+        return path.read_text(encoding=locale.getencoding(), errors='replace').splitlines()
 
 
-def load_names(path):
+def load_names(path: Path) -> list[str]:
     """One name per line; empty lines and lines starting with '#' are ignored. Order kept, duplicates removed."""
-    names = []
-    for line in read_lines(path):
-        name = normalize(line.strip())
-        if name and not name.startswith('#') and name not in names:
-            names.append(name)
-    return names
+    names = (normalize(line.strip()) for line in read_lines(path))
+    return list(dict.fromkeys(name for name in names if name and not name.startswith('#')))
 
 
-def list_files(directory, extensions):
-    """Regular files in directory with one of the extensions (case-insensitive). Original names are kept."""
+def list_files(directory: Path, extensions: tuple[str, ...]) -> list[str]:
+    """Names of regular files in directory with one of the extensions (case-insensitive). Original case kept."""
     return sorted(
-        name for name in os.listdir(directory)
-        if os.path.isfile(os.path.join(directory, name)) and name.lower().endswith(extensions)
+        entry.name for entry in Path(directory).iterdir()
+        if entry.is_file() and entry.name.lower().endswith(extensions)
     )
 
 
-def matches(file_name, name, exact):
+def matches(file_name: str, name: str, exact: bool) -> bool:
     full = normalize(file_name)
     if exact:
         # 'img_1' and 'img_1.jpg' both match exactly IMG_1.JPG
@@ -91,40 +110,41 @@ def matches(file_name, name, exact):
     return name in full
 
 
-def find_matches(files, names, exact=False):
-    """Return (matched files, names that matched nothing, {name: files} for names matching more than one file).
-
-    Every file is returned at most once."""
-    matched = []
-    hits_by_name = {name: [] for name in names}
+def find_matches(files: Iterable[str], names: Sequence[str], exact: bool = False) -> MatchResult:
+    """Every file is returned at most once; names matching more than one file are reported as ambiguous."""
+    matched: list[str] = []
+    hits_by_name: dict[str, list[str]] = {name: [] for name in names}
     for file_name in files:
-        hits = [name for name in names if matches(file_name, name, exact)]
-        if hits:
+        if hits := [name for name in names if matches(file_name, name, exact)]:
             matched.append(file_name)
             for name in hits:
                 hits_by_name[name].append(file_name)
-    missing = [name for name in names if not hits_by_name[name]]
-    ambiguous = {name: found for name, found in hits_by_name.items() if len(found) > 1}
-    return matched, missing, ambiguous
+    return MatchResult(
+        matched=matched,
+        missing=[name for name, found in hits_by_name.items() if not found],
+        ambiguous={name: found for name, found in hits_by_name.items() if len(found) > 1},
+    )
 
 
-def default_output_dir():
-    return 'selected_photos-' + datetime.now().strftime('%Y-%m-%d_%H%M%S')
+def default_output_dir() -> Path:
+    return Path(f'selected_photos-{datetime.now():%Y-%m-%d_%H%M%S}')
 
 
-def transfer(files, source_dir, target_dir, move=False, dry_run=False):
+def transfer(files: Iterable[str], source_dir: Path, target_dir: Path,
+             move: bool = False, dry_run: bool = False) -> tuple[list[str], list[str]]:
     """Copy/move files; never overwrite. Returns (done, failed). An error on one file does not stop the others."""
     action = 'Move' if move else 'Copy'
+    source_dir, target_dir = Path(source_dir), Path(target_dir)
     if not dry_run:
-        os.makedirs(target_dir, exist_ok=True)
-    done, failed = [], []
+        target_dir.mkdir(parents=True, exist_ok=True)
+    done: list[str] = []
+    failed: list[str] = []
     for file_name in files:
-        src = os.path.join(source_dir, file_name)
-        dst = os.path.join(target_dir, file_name)
-        if os.path.exists(dst):
-            print('Skip {} - already exists in {}'.format(file_name, target_dir))
+        src, dst = source_dir / file_name, target_dir / file_name
+        if dst.exists():
+            print(f'Skip {file_name} - already exists in {target_dir}')
             continue
-        print('{}{} {} to {}'.format('[dry run] ' if dry_run else '', action, file_name, target_dir))
+        print(f'{"[dry run] " if dry_run else ""}{action} {file_name} to {target_dir}')
         if dry_run:
             done.append(file_name)
             continue
@@ -134,69 +154,70 @@ def transfer(files, source_dir, target_dir, move=False, dry_run=False):
             else:
                 shutil.copy2(src, dst)
         except OSError as error:
-            print('ERROR {} {}: {}'.format(action.lower(), file_name, error), file=sys.stderr)
+            print(f'ERROR {action.lower()} {file_name}: {error}', file=sys.stderr)
             failed.append(file_name)
         else:
             done.append(file_name)
     return done, failed
 
 
-def open_folder(path):
+def open_folder(path: Path) -> None:
     try:
-        if sys.platform.startswith('win'):
-            os.startfile(path)
-        elif sys.platform == 'darwin':
-            subprocess.Popen(['open', path])
-        else:
-            subprocess.Popen(['xdg-open', path])
+        match sys.platform:
+            case 'win32':
+                os.startfile(path)
+            case 'darwin':
+                subprocess.Popen(['open', path])
+            case _:
+                subprocess.Popen(['xdg-open', path])
     except OSError as error:
-        print('Could not open folder {}: {}'.format(path, error))
+        print(f'Could not open folder {path}: {error}')
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     extensions = normalize_extensions(args.extensions)
     names_file = args.names or default_names_file()
 
-    if not os.path.isdir(args.path):
-        print('Folder not found: {}'.format(args.path), file=sys.stderr)
+    if not args.path.is_dir():
+        print(f'Folder not found: {args.path}', file=sys.stderr)
         return 2
     try:
         names = load_names(names_file)
     except OSError as error:
-        print('Cannot read names file {}: {}'.format(names_file, error), file=sys.stderr)
+        print(f'Cannot read names file {names_file}: {error}', file=sys.stderr)
         return 2
     if not names:
-        print('No names in {}'.format(names_file), file=sys.stderr)
+        print(f'No names in {names_file}', file=sys.stderr)
         return 2
 
-    print('Search for file formats: {}'.format(', '.join(extensions)))
-    print('Names to search for ({}): {}'.format(len(names), ', '.join(names)))
+    print(f'Search for file formats: {", ".join(extensions)}')
+    print(f'Names to search for ({len(names)}): {", ".join(names)}')
 
     files = list_files(args.path, extensions)
-    print('Files with searched extensions in {}: {}'.format(args.path, len(files)))
+    print(f'Files with searched extensions in {args.path}: {len(files)}')
 
     matched, missing, ambiguous = find_matches(files, names, args.exact)
     for file_name in matched:
-        print('Found ' + file_name)
-    print('\nFound {} file(s); {}/{} name(s) matched.'.format(len(matched), len(names) - len(missing), len(names)))
+        print(f'Found {file_name}')
+    print(f'\nFound {len(matched)} file(s); {len(names) - len(missing)}/{len(names)} name(s) matched.')
     if missing:
-        print('Names NOT found ({}): {}'.format(len(missing), ', '.join(missing)))
+        print(f'Names NOT found ({len(missing)}): {", ".join(missing)}')
         if any(' ' in name or ',' in name for name in missing):
             print('Hint: put each name on its own line.')
     for name, found in ambiguous.items():
-        print('Warning: "{}" matches {} files: {} (use -x for exact names)'.format(name, len(found), ', '.join(found)))
+        print(f'Warning: "{name}" matches {len(found)} files: {", ".join(found)} (use -x for exact names)')
 
     if not matched:
         return 1
 
     target = args.output or default_output_dir()
-    if os.path.exists(target) and not os.path.isdir(target):
-        print('Destination is not a folder: {}'.format(target), file=sys.stderr)
+    if target.exists() and not target.is_dir():
+        print(f'Destination is not a folder: {target}', file=sys.stderr)
         return 2
     _, failed = transfer(matched, args.path, target, move=args.move, dry_run=args.dry_run)
     if failed:
-        print('{} file(s) failed: {}'.format(len(failed), ', '.join(failed)), file=sys.stderr)
+        print(f'{len(failed)} file(s) failed: {", ".join(failed)}', file=sys.stderr)
 
     if not args.dry_run and not args.no_open:
         open_folder(target)
